@@ -51,6 +51,41 @@ KV_CACHE_DTYPE = ["auto", "fp8"]
 RESHAPE_FLASH_IMPLEMENTATIONS = ["cuda", "triton"]
 
 
+@pytest.mark.parametrize("num_tokens", [0, 4])
+@pytest.mark.parametrize("layout", ["paged", "flash", "flash_asym"])
+@pytest.mark.parametrize("kv_cache_dtype", KV_CACHE_DTYPE)
+@torch.inference_mode()
+def test_reshape_and_cache_empty_slot_mapping(
+    num_tokens: int, layout: str, kv_cache_dtype: str
+) -> None:
+    device = "cuda:0"
+    dtype = torch.bfloat16
+    cache_dtype = dtype if kv_cache_dtype == "auto" else torch.uint8
+    key = torch.ones(num_tokens, 4, 128, device=device, dtype=dtype)
+    v_head_size = 64 if layout == "flash_asym" else 128
+    value = torch.ones(num_tokens, 4, v_head_size, device=device, dtype=dtype)
+    if layout == "paged":
+        key_cache = torch.zeros(2, 4, 16, 16, 8, device=device, dtype=cache_dtype)
+        value_cache = torch.zeros(2, 4, 128, 16, device=device, dtype=cache_dtype)
+        op = ops.reshape_and_cache
+    else:
+        packed = torch.zeros(
+            2, 16, 4, 128 + v_head_size, device=device, dtype=cache_dtype
+        )
+        key_cache, value_cache = packed.split([128, v_head_size], dim=-1)
+        op = ops.reshape_and_cache_flash
+
+    slot_mapping = torch.empty(0, device=device, dtype=torch.int64)
+    scale = torch.ones(1, device=device)
+    op(key, value, key_cache, value_cache, slot_mapping, kv_cache_dtype, scale, scale)
+    torch.accelerator.synchronize(device)
+    torch.testing.assert_close(key_cache, torch.zeros_like(key_cache), atol=0, rtol=0)
+    torch.testing.assert_close(
+        value_cache, torch.zeros_like(value_cache), atol=0, rtol=0
+    )
+    assert (torch.ones(1, device=device) + 1).item() == 2
+
+
 @pytest.mark.parametrize("num_tokens", NUM_TOKENS)
 @pytest.mark.parametrize("num_heads", NUM_HEADS)
 @pytest.mark.parametrize("head_size", HEAD_SIZES)
