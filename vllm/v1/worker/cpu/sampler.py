@@ -49,7 +49,7 @@ def get_num_nans(logits: torch.Tensor) -> torch.Tensor:
 
 
 class CPUThinkingBudgetState:
-    """Model Runner V2 state for per-request thinking token budgets."""
+    """Model Runner V2 marker cache for per-request thinking controls."""
 
     def __init__(
         self,
@@ -80,6 +80,10 @@ class CPUThinkingBudgetState:
 
         self.thinking_token_budget = np.full(self.max_num_reqs, -1, dtype=np.int32)
         self.use_thinking_budget = np.zeros(self.max_num_reqs, dtype=bool)
+        self.thinking_temperature = torch.full(
+            (self.max_num_reqs,), -1.0, dtype=torch.float32, device=self.device
+        )
+        self.use_thinking_temperature = np.zeros(self.max_num_reqs, dtype=bool)
         self.cached_last_start = np.full(self.max_num_reqs, -1, dtype=np.int32)
         self.cached_last_end = np.full(self.max_num_reqs, -1, dtype=np.int32)
         self.cached_scan_pos = np.zeros(self.max_num_reqs, dtype=np.int32)
@@ -93,15 +97,19 @@ class CPUThinkingBudgetState:
         budget = sampling_params.thinking_token_budget
         use_thinking_budget = budget is not None
         self.use_thinking_budget[req_idx] = use_thinking_budget
-        if budget is None:
-            budget = -1
-        else:
-            budget = min(budget, _INT32_MAX)
+        temperature = sampling_params.thinking_temperature
+        use_thinking_temperature = temperature is not None
+        self.use_thinking_temperature[req_idx] = use_thinking_temperature
+        self.thinking_temperature[req_idx] = (
+            -1.0 if temperature is None else temperature
+        )
+        if use_thinking_budget or use_thinking_temperature:
             self.cached_last_start[req_idx] = -1
             self.cached_last_end[req_idx] = -1
             self.cached_scan_pos[req_idx] = 0
+        budget = -1 if budget is None else min(budget, _INT32_MAX)
         self.thinking_token_budget[req_idx] = budget
-        return use_thinking_budget
+        return use_thinking_budget or use_thinking_temperature
 
     @staticmethod
     def _last_match(
@@ -147,14 +155,25 @@ class CPUThinkingBudgetState:
         self.cached_scan_pos[req_idx] = max(0, total_len - overlap)
         return total_len
 
-    def apply(self, logits: torch.Tensor, ctx: LogitsContext) -> None:
-        if not self.enabled or not np.any(self.use_thinking_budget[ctx.idx_mapping_np]):
-            return
+    def apply(
+        self,
+        logits: torch.Tensor,
+        ctx: LogitsContext,
+        temperature: torch.Tensor | None = None,
+    ) -> torch.Tensor | None:
+        """Force exhausted budgets and return effective temperatures, if needed."""
+        if not self.enabled:
+            return None
+        use_budget = np.any(self.use_thinking_budget[ctx.idx_mapping_np])
+        use_temperature = np.any(self.use_thinking_temperature[ctx.idx_mapping_np])
+        if not use_budget and not use_temperature:
+            return None
 
         total_lens = {
             req_idx: self._update_committed_cache(int(req_idx))
             for req_idx in ctx.idx_mapping_np
             if self.use_thinking_budget[req_idx]
+            or self.use_thinking_temperature[req_idx]
         }
         for row, req_idx in enumerate(ctx.expanded_idx_mapping.tolist()):
             if req_idx < 0 or not self.use_thinking_budget[req_idx]:
@@ -207,6 +226,15 @@ class CPUThinkingBudgetState:
                 ):
                     end_prefix_len = prefix_len
             logits[row, self.reasoning_end_token_ids[end_prefix_len]] = 1.0e9
+        if use_temperature:
+            assert temperature is not None
+            return torch.where(
+                (self.thinking_temperature >= 0)
+                & torch.from_numpy(self.cached_last_start > self.cached_last_end),
+                self.thinking_temperature,
+                temperature,
+            )
+        return None
 
 
 class CPUTraceReplayState:
@@ -352,7 +380,12 @@ class CPUSamplingStates:
         logits: torch.Tensor,
         expanded_idx_mapping: torch.Tensor,
         idx_mapping_np: np.ndarray,
+        effective_temperature: torch.Tensor | None = None,
     ) -> None:
+        if effective_temperature is not None:
+            temperature = effective_temperature[expanded_idx_mapping].unsqueeze(1)
+            logits.div_(torch.where(temperature == 0.0, 1.0, temperature))
+            return
         temp_np = self.temperature_np[idx_mapping_np]
         if np.all((temp_np == 0.0) | (temp_np == 1.0)):
             # No request requires temperature.
@@ -366,17 +399,22 @@ class CPUSamplingStates:
         logits: torch.Tensor,
         expanded_idx_mapping: torch.Tensor,
         idx_mapping_np: np.ndarray,
+        effective_temperature: torch.Tensor | None = None,
     ) -> None:
         if np.all(self.min_p_np[idx_mapping_np] == 0.0):
             # No request uses min_p.
             return
 
-        _apply_min_p(logits, expanded_idx_mapping, self.min_p)
+        min_p = self.min_p
+        if effective_temperature is not None:
+            min_p = torch.where(effective_temperature == 0, 0.0, min_p)
+        _apply_min_p(logits, expanded_idx_mapping, min_p)
 
     def get_top_k_top_p(
         self,
         expanded_idx_mapping: torch.Tensor,
         idx_mapping_np: np.ndarray,
+        effective_temperature: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         top_k_np = self.top_k_np[idx_mapping_np]
         top_p_np = self.top_p_np[idx_mapping_np]
@@ -384,6 +422,12 @@ class CPUSamplingStates:
         do_top_p = np.any(top_p_np != 1.0)
         top_k = self.top_k[expanded_idx_mapping] if do_top_k else None
         top_p = self.top_p[expanded_idx_mapping] if do_top_p else None
+        if effective_temperature is not None and (do_top_k or do_top_p):
+            greedy = effective_temperature[expanded_idx_mapping] == 0
+            if top_k is not None:
+                top_k = torch.where(greedy, self.vocab_size, top_k)
+            if top_p is not None:
+                top_p = torch.where(greedy, 1.0, top_p)
         return top_k, top_p
 
     def apply_top_k_top_p(
@@ -391,8 +435,11 @@ class CPUSamplingStates:
         logits: torch.Tensor,
         expanded_idx_mapping: torch.Tensor,
         idx_mapping_np: np.ndarray,
+        effective_temperature: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        top_k, top_p = self.get_top_k_top_p(expanded_idx_mapping, idx_mapping_np)
+        top_k, top_p = self.get_top_k_top_p(
+            expanded_idx_mapping, idx_mapping_np, effective_temperature
+        )
         if top_k is None and top_p is None:
             return logits
         return apply_top_k_top_p(logits, top_k, top_p)
@@ -568,6 +615,7 @@ class CPUSampler:
         self.thinking_budget_state = CPUThinkingBudgetState(
             req_states, vllm_config.reasoning_config
         )
+        self._effective_temperature: torch.Tensor | None = None
         self.trace_replay_state = (
             CPUTraceReplayState(req_states) if enable_trace_replay else None
         )
@@ -701,6 +749,7 @@ class CPUSampler:
         seq_lens_upper_bound_np: np.ndarray,
         skip_top_k_top_p: bool = False,
     ) -> torch.Tensor:
+        self._effective_temperature = None
         if not np.any(self.needs_logits_processing[idx_mapping_np]):
             return logits
 
@@ -722,20 +771,24 @@ class CPUSampler:
 
         # Forcing runs last so no stage can overwrite the forced end marker
         # or weaken it by scaling.
-        self.thinking_budget_state.apply(logits, ctx)
+        self._effective_temperature = self.thinking_budget_state.apply(
+            logits, ctx, self.sampling_states.temperature
+        )
 
         # Apply temperature in place.
         self.sampling_states.apply_temperature(
-            logits, expanded_idx_mapping, idx_mapping_np
+            logits, expanded_idx_mapping, idx_mapping_np, self._effective_temperature
         )
 
         # Apply min_p in place.
-        self.sampling_states.apply_min_p(logits, expanded_idx_mapping, idx_mapping_np)
+        self.sampling_states.apply_min_p(
+            logits, expanded_idx_mapping, idx_mapping_np, self._effective_temperature
+        )
 
         if skip_top_k_top_p:
             return logits
         return self.sampling_states.apply_top_k_top_p(
-            logits, expanded_idx_mapping, idx_mapping_np
+            logits, expanded_idx_mapping, idx_mapping_np, self._effective_temperature
         )
 
     def sample(
@@ -763,7 +816,7 @@ class CPUSampler:
             skip_top_k_top_p=True,
         )
         top_k, top_p = self.sampling_states.get_top_k_top_p(
-            expanded_idx_mapping, idx_mapping_np
+            expanded_idx_mapping, idx_mapping_np, self._effective_temperature
         )
         return self._sample_random(
             processed_logits,
@@ -793,7 +846,9 @@ class CPUSampler:
         sampled = gumbel_sample(
             processed_logits,
             expanded_idx_mapping,
-            self.sampling_states.temperature,
+            self.sampling_states.temperature
+            if self._effective_temperature is None
+            else self._effective_temperature,
             self.sampling_states.seeds,
             pos,
             apply_temperature=False,

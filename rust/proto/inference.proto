@@ -73,6 +73,9 @@ message GenerateRequest {
   // server's stream interval. A positive value can raise that minimum, and
   // the final output flushes any remaining tokens.
   optional uint32 stream_interval = 20;
+
+  // Temperature inside a reasoning block; omitted uses temperature everywhere.
+  optional float thinking_temperature = 21;
 }
 
 // Inputs to the engine's reasoning gate, which keeps a structured-output

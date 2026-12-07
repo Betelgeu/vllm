@@ -83,7 +83,11 @@ class SamplingStates:
         logits: torch.Tensor,
         expanded_idx_mapping: torch.Tensor,
         idx_mapping_np: np.ndarray,
+        effective_temperature: torch.Tensor | None = None,
     ) -> None:
+        if effective_temperature is not None:
+            apply_temperature(logits, expanded_idx_mapping, effective_temperature)
+            return
         temp_np = self.temperature.np[idx_mapping_np]
         if np.all((temp_np == 0.0) | (temp_np == 1.0)):
             # No request requires temperature. Skip the kernel launch.
@@ -96,16 +100,21 @@ class SamplingStates:
         logits: torch.Tensor,
         expanded_idx_mapping: torch.Tensor,
         idx_mapping_np: np.ndarray,
+        effective_temperature: torch.Tensor | None = None,
     ) -> None:
         if np.all(self.min_p.np[idx_mapping_np] == 0.0):
             # No request uses min_p. Skip the kernel launch.
             return
-        apply_min_p(logits, expanded_idx_mapping, self.min_p.gpu)
+        min_p = self.min_p.gpu
+        if effective_temperature is not None:
+            min_p = torch.where(effective_temperature == 0, 0.0, min_p)
+        apply_min_p(logits, expanded_idx_mapping, min_p)
 
     def get_top_k_top_p(
         self,
         expanded_idx_mapping: torch.Tensor,
         idx_mapping_np: np.ndarray,
+        effective_temperature: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         top_k_np = self.top_k.np[idx_mapping_np]
         top_p_np = self.top_p.np[idx_mapping_np]
@@ -113,6 +122,12 @@ class SamplingStates:
         do_top_p = np.any(top_p_np != 1.0)
         top_k = self.top_k.gpu[expanded_idx_mapping] if do_top_k else None
         top_p = self.top_p.gpu[expanded_idx_mapping] if do_top_p else None
+        if effective_temperature is not None and (do_top_k or do_top_p):
+            greedy = effective_temperature[expanded_idx_mapping] == 0
+            if top_k is not None:
+                top_k = torch.where(greedy, self.vocab_size, top_k)
+            if top_p is not None:
+                top_p = torch.where(greedy, 1.0, top_p)
         return top_k, top_p
 
     def apply_top_k_top_p(
@@ -120,8 +135,11 @@ class SamplingStates:
         logits: torch.Tensor,
         expanded_idx_mapping: torch.Tensor,
         idx_mapping_np: np.ndarray,
+        effective_temperature: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        top_k, top_p = self.get_top_k_top_p(expanded_idx_mapping, idx_mapping_np)
+        top_k, top_p = self.get_top_k_top_p(
+            expanded_idx_mapping, idx_mapping_np, effective_temperature
+        )
         if top_k is None and top_p is None:
             return logits
         return apply_top_k_top_p(logits, top_k, top_p)

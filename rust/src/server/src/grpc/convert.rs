@@ -97,6 +97,7 @@ pub fn to_text_request(
 
     let mut sampling_params =
         build_sampling_params(req.temperature, sampling, decoding, stopping, response)?;
+    sampling_params.thinking_temperature = req.thinking_temperature;
     sampling_params.watermarking = req.watermarking;
     sampling_params.stream_interval = req
         .stream_interval

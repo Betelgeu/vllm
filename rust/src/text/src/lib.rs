@@ -331,7 +331,10 @@ impl TextLlm {
         // Like Python's `SamplingParams`, checked against the resolved
         // temperature, after model generation-config defaults. Python raises a
         // positive temperature below 0.01 to 0.01 first, so only zero is greedy.
-        if n > NonZeroU32::MIN && generate_request.sampling_params.temperature == 0.0 {
+        if n > NonZeroU32::MIN
+            && generate_request.sampling_params.temperature == 0.0
+            && generate_request.sampling_params.thinking_temperature.unwrap_or(0.0) == 0.0
+        {
             return Err(Error::GreedyParallelSampling { n: n.get() });
         }
 

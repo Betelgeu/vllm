@@ -34,6 +34,7 @@ class FinishReason(IntEnum):
 # Mirror of real SamplingParams; omit_defaults makes fixtures match real maps.
 class EngineCoreSamplingParams(msgspec.Struct, dict=True, omit_defaults=True):
     temperature: float = 1.0
+    thinking_temperature: float | None = None
     watermarking: bool = True
     top_p: float = 1.0
     top_k: int = 0
@@ -185,6 +186,7 @@ request = EngineCoreRequest(
         max_tokens=32,
         min_tokens=1,
         thinking_token_budget=256,
+        thinking_temperature=0.9,
         min_p=0.0,
         frequency_penalty=0.0,
         presence_penalty=0.0,

@@ -236,6 +236,73 @@ def test_v2_greedy_sampling_applies_thinking_budget():
     assert out[0, END].item() == pytest.approx(1.0e9)
 
 
+@pytest.mark.parametrize(
+    "temperature,thinking_temperature", [(0.0, 0.9), (0.6, 0.0), (0.6, None)]
+)
+@pytest.mark.parametrize("prefilled", [False, True])
+def test_v2_thinking_temperature_switches_phases(
+    temperature, thinking_temperature, prefilled
+):
+    tokens = [1, START] if prefilled else [1]
+    req_states = _make_req_states(tokens, prompt_len=len(tokens))
+    sampler = Sampler(
+        vllm_config=SimpleNamespace(reasoning_config=MockReasoningConfig()),
+        max_num_reqs=4,
+        vocab_size=VOCAB_SIZE,
+        device=DEVICE,
+        req_states=req_states,
+    )
+    baseline = Sampler(
+        vllm_config=SimpleNamespace(reasoning_config=MockReasoningConfig()),
+        max_num_reqs=4,
+        vocab_size=VOCAB_SIZE,
+        device=DEVICE,
+        req_states=req_states,
+    )
+    sampler.add_request(
+        3,
+        SamplingParams(
+            temperature=temperature,
+            thinking_temperature=thinking_temperature,
+            seed=42,
+            top_k=5,
+        ),
+    )
+    sampler.apply_staged_writes()
+    idx = torch.tensor([3], dtype=torch.int32, device=DEVICE)
+    idx_np = np.array([3], dtype=np.int32)
+    logits = torch.linspace(0, 1, VOCAB_SIZE, device=DEVICE).view(1, -1)
+    in_thinking = prefilled
+    for token in [None, START, 10, END, START, 11, END]:
+        if token is not None:
+            tokens.append(token)
+            req_states.all_token_ids.gpu[3, len(tokens) - 1] = token
+            req_states.total_len.gpu[3] = len(tokens)
+            if token in (START, END):
+                in_thinking = token == START
+        effective = (
+            thinking_temperature
+            if in_thinking and thinking_temperature is not None
+            else temperature
+        )
+        baseline.add_request(3, SamplingParams(temperature=effective, seed=42, top_k=5))
+        baseline.apply_staged_writes()
+        args = (
+            logits,
+            idx,
+            idx,
+            idx_np,
+            torch.tensor([len(tokens) - 1], device=DEVICE),
+            torch.tensor([tokens[-1]], device=DEVICE),
+            torch.tensor([0], dtype=torch.int32, device=DEVICE),
+            np.array([len(tokens)]),
+        )
+        sampled, processed = sampler.sample(*args)
+        expected, expected_logits = baseline.sample(*args)
+        torch.testing.assert_close(sampled, expected)
+        torch.testing.assert_close(processed, expected_logits)
+
+
 def test_v2_thinking_budget_latest_prefill_end_disables_forcing():
     req_states = _make_req_states(
         [1, START, 10, 11, 12, END, 13],

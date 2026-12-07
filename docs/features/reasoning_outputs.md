@@ -279,6 +279,22 @@ To use this feature:
 
 If `thinking_token_budget` is not specified, no explicit reasoning limit is applied beyond normal generation constraints such as `max_tokens`.
 
+### Separate thinking temperature
+
+For autoregressive generation with configured reasoning start and end markers,
+set `thinking_temperature` to sample reasoning tokens at a different temperature
+from the final response. For example, pass `extra_body={"thinking_temperature": 0.9}`
+with `temperature=0.0` to explore during reasoning and decode greedily outside it.
+The same parameter is available in `SamplingParams`, Chat Completions,
+Completions, and Responses. It switches after complete start and end markers,
+including markers already in the prompt and later reopened reasoning blocks.
+Omitting it preserves ordinary sampling behavior. Both temperatures must be in
+`[0, 2]`; zero means greedy sampling in that phase.
+
+`thinking_temperature` requires `--reasoning-parser` or `--reasoning-config`
+with initialized reasoning token IDs. It is not supported with beam search,
+speculative decoding, diffusion models, watermarking, or trace replay.
+
 `--reasoning-config` accepts a JSON object corresponding to  
 [ReasoningConfig][vllm.config.ReasoningConfig] with the following fields:
 

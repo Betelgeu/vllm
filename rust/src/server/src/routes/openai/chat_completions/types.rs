@@ -91,6 +91,8 @@ pub struct ChatCompletionRequest {
 
     /// What sampling temperature to use, between 0 and 2
     pub temperature: Option<f32>,
+    /// Temperature inside a reasoning block, when set.
+    pub thinking_temperature: Option<f32>,
 
     /// An alternative to sampling with temperature
     pub top_p: Option<f32>,
@@ -302,6 +304,7 @@ impl Default for ChatCompletionRequest {
             stream: false,
             stream_options: None,
             temperature: None,
+            thinking_temperature: None,
             top_p: None,
             tools: None,
             tool_choice: None,

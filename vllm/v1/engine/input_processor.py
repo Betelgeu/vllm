@@ -226,6 +226,7 @@ class InputProcessor:
                     "not configured. Please set --reasoning-parser "
                     "and/or --reasoning-config to use thinking_token_budget."
                 )
+            params.verify_thinking_temperature(self.vllm_config)
             if (
                 params.trace_decode_token_ids
                 and not self.model_config.enable_trace_replay

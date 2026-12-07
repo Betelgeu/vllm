@@ -84,6 +84,10 @@ pub(crate) fn validate_explicit_sampling_params(
     if let Some(temperature) = params.temperature {
         validate_temperature(temperature)?;
     }
+    if let Some(value) = params.thinking_temperature {
+        validate_finite("thinking_temperature", value)?;
+        validate_closed_range("thinking_temperature", value, 0.0, 2.0, "[0, 2]")?;
+    }
     if let Some(top_p) = params.top_p {
         validate_top_p(top_p)?;
     }
@@ -109,6 +113,10 @@ pub(crate) fn validate_resolved_sampling_params(
     params: &EngineCoreSamplingParams,
 ) -> Result<(), SamplingParamsError> {
     validate_temperature(params.temperature)?;
+    if let Some(value) = params.thinking_temperature {
+        validate_finite("thinking_temperature", value)?;
+        validate_closed_range("thinking_temperature", value, 0.0, 2.0, "[0, 2]")?;
+    }
     validate_top_p(params.top_p)?;
     validate_min_p(params.min_p)?;
     validate_frequency_penalty(params.frequency_penalty)?;

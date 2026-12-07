@@ -106,6 +106,7 @@ pub(crate) fn prepare_responses_request(
         background: _,
         stream,
         temperature,
+        thinking_temperature,
         watermarking,
         top_p,
         top_k,
@@ -218,6 +219,7 @@ pub(crate) fn prepare_responses_request(
         messages,
         sampling_params: SamplingParams {
             temperature,
+            thinking_temperature,
             watermarking,
             top_p,
             top_k,

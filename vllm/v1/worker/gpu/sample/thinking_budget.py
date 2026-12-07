@@ -20,7 +20,7 @@ _COLD_SCAN_BLOCK = 1024
 
 
 class ThinkingBudgetState:
-    """Model Runner V2 state for per-request thinking token budgets."""
+    """Model Runner V2 marker cache for per-request thinking controls."""
 
     def __init__(
         self,
@@ -56,6 +56,13 @@ class ThinkingBudgetState:
         self.thinking_token_budget.np.fill(-1)
         self.thinking_token_budget.copy_to_uva()
         self.use_thinking_budget = np.zeros(self.max_num_reqs, dtype=bool)
+        self.thinking_temperature = UvaBackedTensor(
+            self.max_num_reqs, dtype=torch.float32
+        )
+        self.thinking_temperature.np.fill(-1)
+        self.thinking_temperature.copy_to_uva()
+        self.use_thinking_temperature = np.zeros(self.max_num_reqs, dtype=bool)
+        self._temperature_dirty = False
 
         self.cached_last_start = torch.full(
             (self.max_num_reqs,), -1, dtype=torch.int32, device=self.device
@@ -85,15 +92,20 @@ class ThinkingBudgetState:
         budget = sampling_params.thinking_token_budget
         use_thinking_budget = budget is not None
         self.use_thinking_budget[req_idx] = use_thinking_budget
-        if budget is None:
-            budget = -1
-        else:
-            budget = min(budget, _INT32_MAX)
+        temperature = sampling_params.thinking_temperature
+        use_thinking_temperature = temperature is not None
+        self.use_thinking_temperature[req_idx] = use_thinking_temperature
+        temperature = -1.0 if temperature is None else temperature
+        if self.thinking_temperature.np[req_idx] != temperature:
+            self.thinking_temperature.np[req_idx] = temperature
+            self._temperature_dirty = True
+        if use_thinking_budget or use_thinking_temperature:
             self._reset_reqs.append(req_idx)
+        budget = -1 if budget is None else min(budget, _INT32_MAX)
         if self.thinking_token_budget.np[req_idx] != budget:
             self.thinking_token_budget.np[req_idx] = budget
             self._budget_dirty = True
-        return use_thinking_budget
+        return use_thinking_budget or use_thinking_temperature
 
     def apply_staged_writes(self) -> None:
         if not self.enabled:
@@ -109,11 +121,24 @@ class ThinkingBudgetState:
         if self._budget_dirty:
             self.thinking_token_budget.copy_to_uva()
             self._budget_dirty = False
+        if self._temperature_dirty:
+            self.thinking_temperature.copy_to_uva()
+            self._temperature_dirty = False
 
-    def apply(self, logits: torch.Tensor, ctx: LogitsContext) -> None:
+    def apply(
+        self,
+        logits: torch.Tensor,
+        ctx: LogitsContext,
+        temperature: torch.Tensor | None = None,
+    ) -> torch.Tensor | None:
+        """Force exhausted budgets and return effective temperatures, if needed."""
         idx_mapping_np = ctx.idx_mapping_np
-        if not self.enabled or not np.any(self.use_thinking_budget[idx_mapping_np]):
-            return
+        if not self.enabled:
+            return None
+        use_budget = np.any(self.use_thinking_budget[idx_mapping_np])
+        use_temperature = np.any(self.use_thinking_temperature[idx_mapping_np])
+        if not use_budget and not use_temperature:
+            return None
 
         apply_thinking_budget(
             logits,
@@ -130,7 +155,19 @@ class ThinkingBudgetState:
             self.reasoning_start_token_ids,
             self.natural_reasoning_end_token_ids,
             self.reasoning_end_token_ids,
+            self.thinking_temperature.gpu if use_temperature else None,
+            use_budget=use_budget,
         )
+        if use_temperature:
+            assert temperature is not None
+            thinking_temperature = self.thinking_temperature.gpu
+            return torch.where(
+                (thinking_temperature >= 0)
+                & (self.cached_last_start > self.cached_last_end),
+                thinking_temperature,
+                temperature,
+            )
+        return None
 
 
 @triton.jit
@@ -164,6 +201,7 @@ def _update_committed_marker_cache_kernel(
     cached_scan_pos_ptr,
     reasoning_start_token_ids_ptr,
     natural_reasoning_end_token_ids_ptr,
+    thinking_temperature_ptr,
     START_LEN: tl.constexpr,
     NATURAL_END_LEN: tl.constexpr,
     MAX_LEN: tl.constexpr,
@@ -171,7 +209,10 @@ def _update_committed_marker_cache_kernel(
 ):
     req_state_idx = tl.load(req_ids_ptr + tl.program_id(0))
     budget = tl.load(thinking_token_budget_ptr + req_state_idx)
-    if budget < 0:
+    active = budget >= 0
+    if thinking_temperature_ptr is not None:
+        active = active | (tl.load(thinking_temperature_ptr + req_state_idx) >= 0)
+    if not active:
         return
 
     total_len = tl.load(total_len_ptr + req_state_idx)
@@ -380,6 +421,9 @@ def apply_thinking_budget(
     reasoning_start_token_ids: torch.Tensor,
     natural_reasoning_end_token_ids: torch.Tensor,
     reasoning_end_token_ids: torch.Tensor,
+    thinking_temperature: torch.Tensor | None = None,
+    *,
+    use_budget: bool = True,
 ) -> None:
     num_tokens = logits.shape[0]
     start_len = reasoning_start_token_ids.shape[0]
@@ -397,12 +441,15 @@ def apply_thinking_budget(
         cached_scan_pos,
         reasoning_start_token_ids,
         natural_reasoning_end_token_ids,
+        thinking_temperature,
         START_LEN=start_len,
         NATURAL_END_LEN=natural_end_len,
         MAX_LEN=max(start_len, natural_end_len),
         BLOCK=_COLD_SCAN_BLOCK,
     )
 
+    if not use_budget:
+        return
     _thinking_budget_kernel[(num_tokens,)](
         logits,
         logits.stride(0),

@@ -1318,6 +1318,8 @@ class EngineCore:
         # The sender cache has already been updated, even for rejected requests.
         lora_config = self.vllm_config.lora_config
         params = request.sampling_params
+        if params is not None:
+            params.verify_thinking_temperature(self.vllm_config)
         if lora_config is not None and params is not None:
             lora_config.validate_prompt_logprobs(params)
 

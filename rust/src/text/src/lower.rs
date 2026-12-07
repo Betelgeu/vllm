@@ -142,6 +142,7 @@ pub fn lower_sampling_params(
 ) -> Result<EngineCoreSamplingParams> {
     let SamplingParams {
         temperature,
+        thinking_temperature,
         watermarking,
         top_p,
         top_k,
@@ -244,6 +245,7 @@ pub fn lower_sampling_params(
 
     let params = EngineCoreSamplingParams {
         temperature,
+        thinking_temperature,
         watermarking: watermarking.unwrap_or(true),
         top_p,
         top_k,
@@ -584,6 +586,27 @@ mod tests {
     }
 
     #[test]
+    fn lower_sampling_params_validates_thinking_temperature() {
+        let lower = |value: Option<f32>| {
+            lower_sampling_params_with_limits(
+                SamplingParams {
+                    temperature: Some(0.0),
+                    thinking_temperature: value,
+                    ..SamplingParams::default()
+                },
+                sample_sampling_limits(),
+            )
+        };
+        for value in [None, Some(0.0), Some(0.9), Some(2.0)] {
+            assert_eq!(lower(value).unwrap().thinking_temperature, value);
+        }
+        for value in [-0.1, 2.1, f32::NAN, f32::INFINITY] {
+            let err = lower(Some(value)).unwrap_err();
+            assert!(err.to_string().contains("thinking_temperature"));
+        }
+    }
+
+    #[test]
     fn lower_sampling_params_clamps_logit_bias() {
         let params = lower_sampling_params_with_limits(
             SamplingParams {
@@ -855,6 +878,7 @@ mod tests {
                 max_tokens: 999997,
                 min_tokens: 0,
                 thinking_token_budget: None,
+                thinking_temperature: None,
                 logprobs: None,
                 prompt_logprobs: None,
                 prompt_logprob_token_ids: None,
@@ -914,6 +938,7 @@ mod tests {
                 max_tokens: 999997,
                 min_tokens: 0,
                 thinking_token_budget: None,
+                thinking_temperature: None,
                 logprobs: None,
                 prompt_logprobs: None,
                 prompt_logprob_token_ids: None,
@@ -1107,6 +1132,7 @@ mod tests {
                 max_tokens: 40957,
                 min_tokens: 0,
                 thinking_token_budget: None,
+                thinking_temperature: None,
                 logprobs: None,
                 prompt_logprobs: None,
                 prompt_logprob_token_ids: None,
@@ -1179,6 +1205,7 @@ mod tests {
                 max_tokens: 999997,
                 min_tokens: 0,
                 thinking_token_budget: None,
+                thinking_temperature: None,
                 logprobs: None,
                 prompt_logprobs: None,
                 prompt_logprob_token_ids: None,
@@ -1261,6 +1288,7 @@ mod tests {
                 max_tokens: 32,
                 min_tokens: 2,
                 thinking_token_budget: None,
+                thinking_temperature: None,
                 logprobs: None,
                 prompt_logprobs: None,
                 prompt_logprob_token_ids: None,
@@ -1814,6 +1842,7 @@ mod tests {
                 max_tokens: 128,
                 min_tokens: 0,
                 thinking_token_budget: None,
+                thinking_temperature: None,
                 logprobs: None,
                 prompt_logprobs: None,
                 prompt_logprob_token_ids: None,

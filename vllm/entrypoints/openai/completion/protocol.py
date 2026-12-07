@@ -38,6 +38,7 @@ from vllm.sampling_params import (
     RequestOutputKind,
     SamplingParams,
     StructuredOutputsParams,
+    ThinkingTemperature,
     ThinkingTokenBudget,
 )
 from vllm.utils import random_uuid
@@ -287,6 +288,7 @@ class CompletionRequest(OpenAIBaseModel):
             "-1 means unlimited (treated as unset)."
         ),
     )
+    thinking_temperature: ThinkingTemperature = None
 
     stream_interval: Annotated[int, Field(ge=1, le=_INT64_MAX)] | None = Field(
         default=None,
@@ -329,6 +331,10 @@ class CompletionRequest(OpenAIBaseModel):
         max_tokens: int,
         default_sampling_params: dict | None = None,
     ) -> BeamSearchParams:
+        if self.thinking_temperature is not None:
+            raise VLLMValidationError(
+                "thinking_temperature is not supported with beam search."
+            )
         if default_sampling_params is None:
             default_sampling_params = {}
         n = self.n if self.n is not None else 1
@@ -436,6 +442,7 @@ class CompletionRequest(OpenAIBaseModel):
             skip_clone=True,  # Created fresh per request, safe to skip clone
             repetition_detection=self.repetition_detection,
             thinking_token_budget=self.thinking_token_budget,
+            thinking_temperature=self.thinking_temperature,
             routed_experts_prompt_start=self.routed_experts_prompt_start,
         )
 

@@ -316,6 +316,8 @@ pub struct ResponsesRequest {
     pub stream: Option<bool>,
     #[serde(default)]
     pub temperature: Option<f32>,
+    /// Temperature inside a reasoning block, when set.
+    pub thinking_temperature: Option<f32>,
     /// Whether to apply the engine's configured watermark to generated text.
     /// `None` requests it like `true`, matching Chat Completions.
     #[serde(default)]

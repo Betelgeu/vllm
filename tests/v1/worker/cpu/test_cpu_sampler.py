@@ -9,6 +9,7 @@ from transformers import LlamaConfig
 import vllm.config.reasoning as reasoning_config_module
 from vllm.config import ModelConfig, VllmConfig
 from vllm.config.reasoning import ReasoningConfig as VllmReasoningConfig
+from vllm.exceptions import VLLMValidationError
 from vllm.platforms import CpuArchEnum, current_platform
 from vllm.sampling_params import SamplingParams
 from vllm.triton_utils import HAS_TRITON
@@ -298,6 +299,79 @@ def test_cpu_greedy_sampling_applies_thinking_budget(monkeypatch, tmp_path) -> N
     )
 
     assert logits[0, END] == pytest.approx(1.0e9)
+
+
+@pytest.mark.parametrize(
+    "temperature,thinking_temperature", [(0.0, 0.9), (0.6, 0.0), (0.6, None)]
+)
+@pytest.mark.parametrize("prefilled", [False, True])
+def test_cpu_thinking_temperature_switches_phases(
+    monkeypatch, tmp_path, temperature, thinking_temperature, prefilled
+):
+    initial = [1, START] if prefilled else [1]
+    req_states = _make_req_states(initial, prompt_len=len(initial))
+    req_idx = req_states.req_id_to_index["req"]
+    config = _vllm_config(monkeypatch, tmp_path)
+    sampler = CPUSampler(config, 4, VOCAB_SIZE, torch.device("cpu"), req_states)
+    params = SamplingParams(
+        temperature=temperature,
+        thinking_temperature=thinking_temperature,
+        seed=42,
+        top_k=5,
+    )
+    sampler.add_request(req_idx, params)
+    logits = torch.linspace(0, 1, VOCAB_SIZE).view(1, -1)
+    idx = torch.tensor([req_idx], dtype=torch.int64)
+    baseline = CPUSampler(config, 4, VOCAB_SIZE, torch.device("cpu"), req_states)
+    tokens = initial.copy()
+    new_tokens = (
+        [10, END, START, 11, END] if prefilled else [START, 10, END, START, 11, END]
+    )
+    phases = [prefilled] + [
+        token != END if token in (START, END) else True for token in new_tokens
+    ]
+    for i, in_thinking in enumerate(phases):
+        if i:
+            tokens.append(new_tokens[i - 1])
+            req_states.all_token_ids[req_idx, len(tokens) - 1] = tokens[-1]
+            req_states.total_len[req_idx] = len(tokens)
+        effective = (
+            thinking_temperature
+            if in_thinking and thinking_temperature is not None
+            else temperature
+        )
+        baseline.add_request(
+            req_idx, SamplingParams(temperature=effective, seed=42, top_k=5)
+        )
+        ctx = _thinking_context(req_idx, [tokens[-1]])
+        args = (
+            logits,
+            idx,
+            idx,
+            idx.numpy(),
+            torch.tensor([len(tokens) - 1]),
+            ctx.input_ids,
+            ctx.expanded_local_pos,
+            np.array([len(tokens)]),
+        )
+        actual, processed = sampler.sample(*args)
+        expected, expected_logits = baseline.sample(*args)
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(processed, expected_logits)
+
+
+def test_thinking_temperature_requires_reasoning_config(monkeypatch, tmp_path):
+    from vllm.v1.engine.input_processor import InputProcessor
+
+    config = _vllm_config(monkeypatch, tmp_path)
+    processor = InputProcessor(config)
+    params = SamplingParams(thinking_temperature=0.9)
+    assert processor._validate_params(params, ("generate",)) is False
+    processor.vllm_config.reasoning_config = None
+    with pytest.raises(
+        VLLMValidationError, match="thinking_temperature.*reasoning_config"
+    ):
+        processor._validate_params(params, ("generate",))
 
 
 def test_cpu_trace_replay_uses_current_decode_step() -> None:

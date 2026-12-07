@@ -72,6 +72,8 @@ pub struct SamplingParams {
     /// Controls randomness. Lower values are more deterministic; zero means
     /// greedy sampling. `None` means no explicit user override.
     pub temperature: Option<f32>,
+    /// Temperature inside a reasoning block, when set.
+    pub thinking_temperature: Option<f32>,
     /// Whether to apply the engine's configured watermark to this request.
     /// `None` applies it, as in Python's `SamplingParams`.
     pub watermarking: Option<bool>,
@@ -169,6 +171,7 @@ impl Default for SamplingParams {
     fn default() -> Self {
         Self {
             temperature: None,
+            thinking_temperature: None,
             watermarking: None,
             top_p: None,
             top_k: None,

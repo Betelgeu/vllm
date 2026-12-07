@@ -108,6 +108,8 @@ pub struct CompletionRequest {
 
     /// What sampling temperature to use, between 0 and 2
     pub temperature: Option<f32>,
+    /// Temperature inside a reasoning block, when set.
+    pub thinking_temperature: Option<f32>,
 
     /// An alternative to sampling with temperature (nucleus sampling)
     pub top_p: Option<f32>,

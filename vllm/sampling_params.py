@@ -91,6 +91,30 @@ ThinkingTokenBudget = Annotated[
 ]
 
 
+def validate_thinking_temperature(value: float | None) -> float | None:
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0.0 <= value <= 2.0
+    ):
+        raise VLLMValidationError(
+            "thinking_temperature must be a finite number in [0, 2].",
+            parameter="thinking_temperature",
+            value=value,
+        )
+    if 0 < value < _MAX_TEMP:
+        logger.warning("Clamping thinking_temperature %s to %s.", value, _MAX_TEMP)
+        return _MAX_TEMP
+    return float(value)
+
+
+ThinkingTemperature = Annotated[
+    float | None, BeforeValidator(validate_thinking_temperature)
+]
+
+
 class SamplingType(IntEnum):
     GREEDY = 0
     RANDOM = 1
@@ -309,6 +333,8 @@ class SamplingParams(
     """Controls the randomness of the sampling. Lower values make the model
     more deterministic, while higher values make the model more random. Zero
     means greedy sampling."""
+    thinking_temperature: float | None = None
+    """Temperature inside reasoning blocks. None uses temperature everywhere."""
     watermarking: bool | None = None
     """Whether to apply the engine's configured watermark to this request.
     `None` defaults to enabled."""
@@ -463,6 +489,7 @@ class SamplingParams(
         frequency_penalty: float | None = 0.0,
         repetition_penalty: float | None = 1.0,
         temperature: float | None = 1.0,
+        thinking_temperature: float | None = None,
         watermarking: bool | None = None,
         top_p: float | None = 1.0,
         top_k: int = 0,
@@ -531,6 +558,7 @@ class SamplingParams(
             if repetition_penalty is None
             else repetition_penalty,
             temperature=1.0 if temperature is None else temperature,
+            thinking_temperature=thinking_temperature,
             watermarking=watermarking,
             top_p=1.0 if top_p is None else top_p,
             top_k=top_k,
@@ -565,6 +593,9 @@ class SamplingParams(
         )
 
     def __post_init__(self) -> None:
+        self.thinking_temperature = validate_thinking_temperature(
+            self.thinking_temperature
+        )
         if 0 < self.temperature < _MAX_TEMP:
             logger.warning(
                 "temperature %s is less than %s, which may cause numerical "
@@ -636,17 +667,16 @@ class SamplingParams(
 
         self._verify_args()
 
-        if (
-            envs.VLLM_BATCH_INVARIANT
-            and self.temperature >= _SAMPLING_EPS
-            and self.seed is None
-        ):
+        all_greedy = max(self.temperature, self.thinking_temperature or 0.0) < (
+            _SAMPLING_EPS
+        )
+        if envs.VLLM_BATCH_INVARIANT and not all_greedy and self.seed is None:
             logger.warning_once(
                 "Random sampling without an explicit seed may not be batch "
                 "invariant. Set seed in SamplingParams or use temperature=0."
             )
 
-        if self.temperature < _SAMPLING_EPS:
+        if all_greedy:
             # Zero temperature means greedy sampling.
             self.top_p = 1.0
             self.top_k = 0
@@ -910,7 +940,7 @@ class SamplingParams(
 
     @cached_property
     def sampling_type(self) -> SamplingType:
-        if self.temperature < _SAMPLING_EPS:
+        if max(self.temperature, self.thinking_temperature or 0.0) < _SAMPLING_EPS:
             return SamplingType.GREEDY
         if self.seed is not None:
             return SamplingType.RANDOM_SEED
@@ -949,6 +979,33 @@ class SamplingParams(
             return copy.copy(self)
 
         return copy.deepcopy(self)
+
+    def verify_thinking_temperature(self, config: "VllmConfig") -> None:
+        if self.thinking_temperature is None:
+            return
+        reasoning_config = config.reasoning_config
+        if reasoning_config is None or not reasoning_config.enabled:
+            raise VLLMValidationError(
+                "thinking_temperature is set but reasoning_config is not "
+                "configured. Please set --reasoning-parser and/or "
+                "--reasoning-config to use thinking_temperature."
+            )
+        if (
+            config.speculative_config is not None
+            or config.model_config.is_diffusion
+            or config.model_config.enable_trace_replay
+            or config.watermark_config is not None
+        ):
+            raise VLLMValidationError(
+                "thinking_temperature is not supported with speculative "
+                "decoding, diffusion, trace replay or watermarking."
+            )
+        if config.model_config.return_sampling_mask and (
+            self.temperature == 0 or self.thinking_temperature == 0
+        ):
+            raise VLLMValidationError(
+                "sampling distribution replay requires both temperatures > 0."
+            )
 
     def verify(
         self,
@@ -1449,6 +1506,7 @@ class SamplingParams(
             f"frequency_penalty={self.frequency_penalty}, "
             f"repetition_penalty={self.repetition_penalty}, "
             f"temperature={self.temperature}, "
+            f"thinking_temperature={self.thinking_temperature}, "
             f"watermarking={self.watermarking}, "
             f"top_p={self.top_p}, "
             f"top_k={self.top_k}, "

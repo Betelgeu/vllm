@@ -29,6 +29,7 @@ pub(crate) fn to_grpc_request(
             ids: request.prompt_token_ids,
         })),
         temperature: Some(sampling_params.temperature),
+        thinking_temperature: sampling_params.thinking_temperature,
         sampling: Some(pb::RandomSampling {
             num_sequences: 1,
             top_p: Some(sampling_params.top_p),

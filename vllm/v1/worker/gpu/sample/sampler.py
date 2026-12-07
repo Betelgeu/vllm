@@ -79,6 +79,7 @@ class Sampler:
         self.thinking_budget_state = ThinkingBudgetState(
             req_states, vllm_config.reasoning_config
         )
+        self._effective_temperature: torch.Tensor | None = None
         self.trace_replay_state = (
             TraceReplayState(req_states) if enable_trace_replay else None
         )
@@ -232,6 +233,7 @@ class Sampler:
         seq_lens_upper_bound_np: np.ndarray,
         skip_top_k_top_p: bool = False,
     ) -> torch.Tensor:
+        self._effective_temperature = None
         if not np.any(self.needs_logits_processing[idx_mapping_np]):
             return logits
 
@@ -254,22 +256,26 @@ class Sampler:
 
         # Forcing runs last so no stage can overwrite the forced end marker
         # or weaken it by scaling.
-        self.thinking_budget_state.apply(logits, ctx)
+        self._effective_temperature = self.thinking_budget_state.apply(
+            logits, ctx, self.sampling_states.temperature.gpu
+        )
 
         # Apply temperature in place.
         self.sampling_states.apply_temperature(
-            logits, expanded_idx_mapping, idx_mapping_np
+            logits, expanded_idx_mapping, idx_mapping_np, self._effective_temperature
         )
 
         # Apply min_p in place.
-        self.sampling_states.apply_min_p(logits, expanded_idx_mapping, idx_mapping_np)
+        self.sampling_states.apply_min_p(
+            logits, expanded_idx_mapping, idx_mapping_np, self._effective_temperature
+        )
 
         if skip_top_k_top_p:
             return logits
 
         # Apply top_k and/or top_p. This might or might not return a new tensor.
         return self.sampling_states.apply_top_k_top_p(
-            logits, expanded_idx_mapping, idx_mapping_np
+            logits, expanded_idx_mapping, idx_mapping_np, self._effective_temperature
         )
 
     def sample(
@@ -296,7 +302,7 @@ class Sampler:
             skip_top_k_top_p=True,
         )
         top_k, top_p = self.sampling_states.get_top_k_top_p(
-            expanded_idx_mapping, idx_mapping_np
+            expanded_idx_mapping, idx_mapping_np, self._effective_temperature
         )
         # Don't use a fused sampler if no requests use top_k/top_p, if there are
         # any greedy requests or per-request seeds, or if post-processed
@@ -305,6 +311,7 @@ class Sampler:
             (top_k is None and top_p is None)
             or (return_logprobs and self.logprobs_mode in PROCESSED_LOGPROBS_MODES)
             or self.sampling_states.any_greedy(idx_mapping_np)
+            or self._effective_temperature is not None
             or self.sampling_states.any_explicit_seed(idx_mapping_np)
         )
         use_fused_sampler = (
@@ -343,7 +350,9 @@ class Sampler:
             sampled = gumbel_sample(
                 processed_logits,
                 expanded_idx_mapping,
-                self.sampling_states.temperature.gpu,
+                self.sampling_states.temperature.gpu
+                if self._effective_temperature is None
+                else self._effective_temperature,
                 self.sampling_states.seeds.gpu,
                 pos,
                 apply_temperature=False,

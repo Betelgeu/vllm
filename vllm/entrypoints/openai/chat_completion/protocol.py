@@ -64,6 +64,7 @@ from vllm.sampling_params import (
     RequestOutputKind,
     SamplingParams,
     StructuredOutputsParams,
+    ThinkingTemperature,
     ThinkingTokenBudget,
 )
 from vllm.utils import random_uuid
@@ -302,6 +303,7 @@ class ChatCompletionRequest(OpenAIBaseModel):
         ),
     )
     thinking_token_budget: ThinkingTokenBudget = None
+    thinking_temperature: ThinkingTemperature = None
     include_reasoning: bool = True
     parallel_tool_calls: bool | None = True
 
@@ -727,6 +729,10 @@ class ChatCompletionRequest(OpenAIBaseModel):
     def to_beam_search_params(
         self, max_tokens: int, default_sampling_params: dict
     ) -> BeamSearchParams:
+        if self.thinking_temperature is not None:
+            raise VLLMValidationError(
+                "thinking_temperature is not supported with beam search."
+            )
         n = self.n if self.n is not None else 1
         if (temperature := self.temperature) is None:
             temperature = default_sampling_params.get(
@@ -827,6 +833,7 @@ class ChatCompletionRequest(OpenAIBaseModel):
             logit_bias=self.logit_bias,
             bad_words=self.bad_words,
             thinking_token_budget=self.thinking_token_budget,
+            thinking_temperature=self.thinking_temperature,
             allowed_token_ids=self.allowed_token_ids,
             extra_args=extra_args or None,
             skip_clone=True,  # Created fresh per request, safe to skip clone

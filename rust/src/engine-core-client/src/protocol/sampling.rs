@@ -74,6 +74,8 @@ pub struct EngineCoreSamplingParams {
     /// greedy sampling.
     #[serde(default = "default_temperature")]
     pub temperature: f32,
+    /// Temperature inside a reasoning block, when set.
+    pub thinking_temperature: Option<f32>,
     /// Whether to apply the engine's configured watermark to this request.
     #[serde(default = "default_watermarking")]
     pub watermarking: bool,
@@ -174,6 +176,7 @@ impl EngineCoreSamplingParams {
     pub fn for_test() -> Self {
         Self {
             temperature: 1.0,
+            thinking_temperature: None,
             watermarking: true,
             top_p: 1.0,
             top_k: 0,
