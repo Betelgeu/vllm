@@ -68,7 +68,9 @@ class PromptEmbedsState:
         is_token_ids = new_req_data.prompt_is_token_ids
         mask = None
         if is_token_ids is not None:
-            mask = self._device_readable(torch.tensor(is_token_ids), torch.uint8)
+            mask = self._device_readable(
+                torch.tensor(is_token_ids, device="cpu"), torch.uint8
+            )
         self.tensors[new_req_data.req_id] = (embeds, mask)
         # Pointers to where prompt position 0 would be: the kernel reads only
         # positions from num_computed_tokens on, none below the offset.
@@ -82,7 +84,9 @@ class PromptEmbedsState:
         if not self.use_uva:
             return async_tensor_h2d(x, device=self.device, dtype=dtype).contiguous()
         if not (x.is_pinned() and x.dtype == dtype and x.is_contiguous()):
-            x = torch.empty(x.shape, dtype=dtype, pin_memory=True).copy_(x)
+            x = torch.empty(x.shape, dtype=dtype, device="cpu", pin_memory=True).copy_(
+                x
+            )
         # With UVA, a pinned host pointer is also a valid device pointer.
         return x
 

@@ -130,6 +130,26 @@ def test_overlay_clamps_to_embeds_length():
     torch.testing.assert_close(out[2:3], base[2:3])
 
 
+@pytest.mark.parametrize("disable_pinning", [False, True])
+def test_overlay_with_accelerator_default_device(disable_pinning, monkeypatch):
+    embeds = torch.randn(2, HIDDEN, dtype=torch.float32, device="cpu")
+    with torch.device(DEVICE):
+        state = _make_state()
+        if disable_pinning:
+            state.use_uva = False
+            monkeypatch.setattr("vllm.utils.torch_utils.PIN_MEMORY", False)
+        state.add_request(0, _NewReqData("a", embeds, [False, True]))
+        if state.use_uva:
+            stored, mask = state.tensors["a"]
+            assert stored.is_cpu and stored.is_pinned()
+            assert mask is not None and mask.is_cpu and mask.is_pinned()
+        state.apply_staged_writes()
+        out, base = _apply(state, _batch([2], [0], ["a"]), [0], 2)
+
+    torch.testing.assert_close(out[0], embeds[0].to(DEVICE))
+    torch.testing.assert_close(out[1], base[1])
+
+
 def test_overlay_respects_is_token_ids_mask():
     """Mixed mode: positions marked as real token ids keep the base
     embedding; only embed positions are overwritten."""
